@@ -5,27 +5,66 @@
 - [Ответы на задание 3](docs/answers.md) и [работа с ИИ](docs/ai-usage.md)
 - [CI/CD и настройки сервера](DEPLOY.md)
 
-## Запуск
+## Локальный запуск через Docker
 
-Для запуска всего проекта расположите репозитории в соседних папках frontend и backend. Из backend выполните
+Понадобятся Git и запущенный Docker с Compose v2. Освободите порты `5173` и `8000`. Для первой сборки нужен интернет.
+
+Клонируйте оба репозитория в соседние папки. Сохраните имена `frontend` и `backend`, чтобы Compose нашёл оба Dockerfile.
 
 ```sh
-docker compose -f docker-compose.local.yml up --build
+mkdir expim && cd expim
+git clone https://github.com/DmitriyEfimov15/EXPIM-test-client.git frontend
+git clone https://github.com/DmitriyEfimov15/EXPIM-test-server.git backend
 ```
 
-[Интерфейс](http://127.0.0.1:5173) · [Схемы API](http://127.0.0.1:8000/docs)
-
-Для отдельного запуска API с Python 3.12 выполните из backend
+Если обе папки уже есть, перейдите в их общий каталог. Из него запустите оба сервиса одной командой.
 
 ```sh
-python3 -m venv .venv
+docker compose -f backend/docker-compose.local.yml up -d --build
+```
+
+Откройте [интерфейс](http://127.0.0.1:5173) или [документацию API](http://127.0.0.1:8000/docs). При первом запуске API заполнит SQLite тестовыми данными. Без фильтров на странице обзора должны быть видны выручка 6 900 ₽ и прибыль 1 610 ₽.
+
+Если страница не открывается, проверьте логи командой `docker compose -f backend/docker-compose.local.yml logs --tail=50`.
+
+Чтобы остановить проект, выполните команду из того же каталога. Данные останутся в томе Docker.
+
+```sh
+docker compose -f backend/docker-compose.local.yml down
+```
+
+## Запуск без Docker
+
+Установите Python 3.12 и Node.js 22.13+ ветки 22 или 24 LTS. Откройте два терминала в общем каталоге репозиториев. Команды ниже рассчитаны на macOS и Linux.
+
+В первом терминале запустите API.
+
+```sh
+cd backend
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-python -m pytest -q
-uvicorn app.main:app
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --reload
 ```
 
-По умолчанию SQLite хранит данные в expim.db. Переменная DB_PATH задаёт другой путь. Сброс доступен только на выделенном демостенде при заданном DEMO_RESET_TOKEN. Операция заменяет данные всех пользователей.
+Во втором терминале запустите интерфейс.
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Откройте [http://127.0.0.1:5173](http://127.0.0.1:5173). Vite направляет запросы `/api` на `http://127.0.0.1:8000`. Другой адрес можно задать через `API_URL` перед запуском Vite. Для остановки нажмите `Ctrl+C` в каждом терминале.
+
+При запуске без Docker база хранится отдельно в `backend/expim.db`. Путь можно изменить через `DB_PATH`.
+
+## Тесты API
+
+В каталоге `backend` с активированным виртуальным окружением выполните `python -m pytest -q`.
+
+Сброс доступен только на выделенном демостенде при заданном `DEMO_RESET_TOKEN`. Операция заменяет данные всех пользователей.
+
 ## Как проверить за три минуты
 
 1. На обзоре без фильтра ожидаются выручка 6 900 ₽, прибыль 1 610 ₽, маржа 23,33% и остаток 2 800 ₽. Себестоимость равна 4 000 ₽, расходы равны 1 290 ₽.
