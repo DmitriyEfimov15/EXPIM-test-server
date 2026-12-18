@@ -1,0 +1,26 @@
+name: expim-backend-prod
+services:
+  api:
+    image: ${IMAGE:?IMAGE required}
+    restart: unless-stopped
+    labels:
+      project: expim
+      env: prod
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/products', timeout=3)"]
+    environment:
+      DB_PATH: /data/expim.db
+    volumes:
+      - store:/data
+    networks:
+      app:
+        aliases: [expim-api]
+volumes:
+  store:
+networks:
+  app:
+    external: true
+    name: expim-prod

@@ -1,0 +1,120 @@
+name: Dev Stage
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expim-backend-dev
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Подготовить Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+
+  build-and-push-to-dev:
+    runs-on: ubuntu-latest
+    needs: checks
+    environment: dev
+    env:
+      REGISTRY_URL: ${{ secrets.REGISTRY_URL }}
+      REGISTRY_REPO: ${{ secrets.REGISTRY_REPO }}
+      REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Настроить QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Настроить Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Войти в реестр
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_URL" -u "$REGISTRY_USER" --password-stdin
+
+      - name: Собрать и опубликовать образ
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_URL }}/${{ env.REGISTRY_REPO }}:dev
+            ${{ env.REGISTRY_URL }}/${{ env.REGISTRY_REPO }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+
+  deploy-to-dev:
+    needs: build-and-push-to-dev
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 20
+    env:
+      REGISTRY_URL: ${{ secrets.REGISTRY_URL }}
+      REGISTRY_REPO: ${{ secrets.REGISTRY_REPO }}
+      REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      DEPLOY_DIR: ${{ secrets.DEPLOY_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверить путь для развёртывания
+        run: |
+          [[ "$DEPLOY_DIR" =~ ^/[A-Za-z0-9_./-]+$ && "$DEPLOY_DIR" != *..* ]]
+
+      - name: Подготовить каталог на сервере
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          envs: DEPLOY_DIR
+          script: |
+            set -eu
+            mkdir -p "$DEPLOY_DIR"
+
+      - name: Скопировать конфигурацию Compose
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          source: docker-compose.dev.yml
+          target: ${{ secrets.DEPLOY_DIR }}/
+
+      - name: Развернуть сервис по SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          envs: DEPLOY_DIR,REGISTRY_URL,REGISTRY_REPO,REGISTRY_USER,REGISTRY_TOKEN
+          script: |
+            set -eu
+            cd "$DEPLOY_DIR"
+            umask 077
+            DOCKER_CONFIG=$(mktemp -d)
+            export DOCKER_CONFIG
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_URL" -u "$REGISTRY_USER" --password-stdin
+            unset REGISTRY_TOKEN
+
+            IMAGE="${REGISTRY_URL}/${REGISTRY_REPO}:dev"
+            docker pull "$IMAGE"
+            docker network inspect expim-dev >/dev/null 2>&1 || docker network create expim-dev || docker network inspect expim-dev >/dev/null
+            printf 'IMAGE=%s\n' "$IMAGE" > .deploy.env
+            docker compose --env-file .deploy.env -f docker-compose.dev.yml up -d --force-recreate --wait --wait-timeout 90
